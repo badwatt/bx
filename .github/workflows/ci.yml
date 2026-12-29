@@ -26,7 +26,8 @@ jobs:
           export BX_TEST_OLD BX_TEST_NEW
           archive=$(nix build .#bridge --no-link --print-out-paths)
           install -Dm644 "$archive/lib/libbx_bridge.a" native/libbx_bridge.a
-          nix develop -c blood test -k dix
+          # Use the Nix compiler instead of loading Ubuntu's libLLVM into Blood.
+          nix develop -c env BLOOD_TEST_CC=clang blood test -k dix
   test:
     name: Linux ${{ matrix.arch }}
     strategy:
