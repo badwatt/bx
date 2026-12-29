@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install verified Blood toolchain
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir blood-sdk
+          curl --retry 3 -fsSL 'https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-${{ matrix.arch }}.tar.gz' -o blood.tar.gz
+          echo '${{ matrix.sha256 }}  blood.tar.gz' | sha256sum -c -
+          tar -xf blood.tar.gz -C blood-sdk
+          echo "$RUNNER_TEMP/blood-sdk" >> "$GITHUB_PATH"
+          clang --version
+      - name: Check and test
+        run: |
+          blood check
+          blood lint
+          blood test
+      - name: Build and exercise the release binary
+        run: |
+          blood build --release -o bx
+          python3 tests/integration.py
+          ./bx --completions bash | bash -n
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bx-linux-${{ matrix.arch }}
+          path: |
+            bx
+            bx.1
+            LICENSE
+          if-no-files-found: error
