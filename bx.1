@@ -1,0 +1,169 @@
+.TH BX 1 "" "bx" "User Commands"
+.SH NAME
+bx \- pull, stage, rebuild and clean up a NixOS system
+.SH SYNOPSIS
+.B bx
+[\fIOPTIONS\fR]
+.br
+.B bx
+\fBhelp\fR | \fBversion\fR
+.SH DESCRIPTION
+.B bx
+runs the NixOS update cycle against a dotfiles repository: it pulls the
+latest changes, optionally updates the flake inputs, stages the changes,
+rebuilds the system: \fBnix build\fR produces the toplevel with bx rendering the
+build log, then \fBswitch-to-configuration test\fR activates it, the system
+profile is pinned and the bootloader step runs. Old generations are deleted
+and the closure diff is optionally shown.
+.PP
+Every external command runs via argv (no shell), and each step fails fast:
+a failed pull, stage or rebuild aborts before the next step.
+.SH OPTIONS
+.TP
+.BR \-r ", " \-\-repo " " \fIPATH\fR
+Path to the dotfiles repository. Default: \fB~/.dotfiles\fR.
+.TP
+.BR \-n ", " \-\-hostname " " \fINAME\fR
+Hostname used for the flake attribute (\fIPATH\fR#\fINAME\fR). Default:
+detected from \fB/proc/sys/kernel/hostname\fR, \fB$HOSTNAME\fR or the
+\fBhostname\fR command.
+.TP
+.BR \-k ", " \-\-keep " " \fIN\fR
+Generations to keep during cleanup (1\-255). Default: \fB10\fR.
+.TP
+.BI \-\-keep\-since " " \fIDAYS\fR
+Also delete generations older than \fIDAYS\fRd, for example
+\fB\-\-keep\-since 30d\fR. The age never overrides \fB\-\-keep\fR: the newest
+\fIN\fR generations stay.
+.TP
+.BR \-j ", " \-\-jobs " " \fIN\fR
+Cap \fBnix\fR \fB\-\-max\-jobs\fR for the rebuild (1\-65535).
+.TP
+.BR \-c ", " \-\-cores " " \fIN\fR
+Cap \fBnix\fR \fB\-\-cores\fR for the rebuild (1\-65535).
+.TP
+.BR \-u ", " \-\-update
+Run \fBnix flake update\fR before staging.
+.TP
+.BI \-\-update\-command " " \fICOMMAND\fR
+Replace \fBnix flake update\fR with \fICOMMAND\fR, run with the repository as
+its working directory. Words are split on whitespace and run via argv: there is
+no shell, so quotes are literal. Setting it also enables the update step,
+unless \fB\-\-only\fR says otherwise.
+.TP
+.BR \-d ", " \-\-diff
+Show the closure diff between the previous and current generation.
+\fB\-\-diff=full\fR also lists every added and removed store path.
+.TP
+.BR \-y ", " \-\-yes
+Assume yes for every prompt.
+.TP
+.B \-\-install\-bootloader
+Install the bootloader during the boot activation. Off by default, as in
+\fBnh\fR: a switch leaves the bootloader alone unless you ask.
+.TP
+.B \-\-no\-systemd\-run
+Run the activation directly instead of inside a transient \fBsystemd-run\fR
+unit. The unit is what keeps a dropped session from killing activation.
+.TP
+.B \-\-continue\-on\-activation\-failure
+Add the generation to the bootloader even when activation fails. Without it a
+failed activation aborts before the bootloader step.
+.TP
+.BI \-\-specialisation " " \fINAME\fR
+Activate \fINAME\fR, one of the specialisations of the built system. The
+bootloader still gets the base system, so every specialisation stays visible
+in it.
+.TP
+.B \-\-no\-specialisation
+Ignore the specialisation the running system booted and activate the base
+system. Without either flag, the booted specialisation is kept when the new
+build provides it, and the base system is used when it does not.
+.TP
+.B \-\-keep\-going
+Keep building the other derivations after one fails; the build still reports the
+failure at the end.
+.TP
+.B \-\-fallback
+Build locally when the substituters cannot serve a path.
+.TP
+.B \-\-repair
+Verify and repair store paths while building.
+.TP
+.B \-\-accept\-flake\-config
+Trust the `nixConfig` a flake declares, instead of refusing it.
+.TP
+.BI \-\-builders " " \fISPEC\fR
+Extra build machines, in \fBnix\fR's own syntax, for example
+\fBssh://builder x86_64-linux\fR.
+.TP
+.B \-\-
+Everything after it goes to \fBnix build\fR verbatim.
+.TP
+.B \-\-rollback
+Switch back to the previous generation and skip the update pipeline: nothing is
+pulled, staged or rebuilt. The profile is repointed and activated, and put back
+if the activation fails.
+.TP
+.BI \-\-rollback\-to " " \fIN\fR
+Switch back to generation \fIN\fR instead of the previous one.
+.TP
+.BI \-\-only " " \fISTEPS\fR
+Run only the listed comma-separated steps: \fBpull\fR, \fBflake\fR,
+\fBstage\fR, \fBrebuild\fR, \fBcleanup\fR, \fBdiff\fR. \fBupdate\fR is accepted
+as an alias for \fBflake\fR. The list wins over \fB\-\-update\fR and
+\fB\-\-diff\fR.
+.TP
+.B \-\-dry\-run
+Print each command instead of executing it. The build, the activation and the
+profile step are echoed; nothing runs, \fBsudo\fR is never invoked and no
+credentials are cached.
+.TP
+.BI \-\-rom= \fITRUE\fR|\fIFALSE\fR
+Render Nix internal JSON messages and activity titles in bx (enabled by default).
+Pass \fBfalse\fR to leave rebuild logs untouched.
+.TP
+.BI \-\-color= \fITRUE\fR|\fIFALSE\fR
+Force ANSI colours (\fBtrue\fR) or plain output (\fBfalse\fR) on both streams.
+The \fBCOLOR\fR environment variable takes the same values; without either, a
+stream is coloured only when it is a terminal.
+.TP
+.BI \-\-completions " " \fISHELL\fR
+Print the completion script for \fBbash\fR, \fBzsh\fR or \fBfish\fR and exit.
+.TP
+.BR \-h ", " \-\-help
+Print the help banner.
+.TP
+.BR \-v ", " \-\-version
+Print the version.
+.SH STEP SELECTION
+Without \fB\-\-only\fR the pipeline is: \fBpull\fR, \fBflake\fR (only with
+\fB\-\-update\fR), \fBstage\fR, \fBrebuild\fR, \fBcleanup\fR and \fBdiff\fR
+(only with \fB\-\-diff\fR). Declining the staging prompt aborts before the
+rebuild. A closed stdin is never treated as a confirmation.
+.SH EXIT STATUS
+.TP
+.B 0
+Success, or the user aborted at a prompt.
+.TP
+.B 1
+A workflow step failed (pull, stage, rebuild, cleanup, diff).
+.TP
+.B 2
+Invalid arguments or configuration.
+.TP
+.B 141
+Standard output was closed early (128 + SIGPIPE).
+.PP
+A child process killed by signal \fIN\fR yields \fB128\fR + \fIN\fR.
+.SH FILES
+.TP
+.I ~/.dotfiles
+Default repository.
+.TP
+.I /nix/var/nix/profiles/system
+System profile used for generation pruning and the closure diff.
+.SH SEE ALSO
+.BR nixos\-rebuild (8),
+.BR nix (1),
+.BR git (1)
