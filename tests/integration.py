@@ -107,6 +107,15 @@ class Cli(unittest.TestCase):
         self.assertNotIn('store gc', text)
         self.assertEqual(self.trace.read_text(), '')
 
+    def test_color_precedence(self):
+        self.env['COLOR'] = 'true'
+        self.assertIn('\x1b[', self.cli('--version').stdout)
+        self.assertNotIn('\x1b[', self.cli('--color=false', '--version').stdout)
+        self.env['COLOR'] = 'false'
+        self.assertIn('\x1b[', self.cli('--color=true', '--help').stdout)
+        self.assertIn('Unknown shell', self.cli('--completions=sh', code=2).stderr)
+        self.assertIn('Unknown step', self.cli('--only=bad', code=2).stderr)
+
     def test_info(self):
         self.assertIn('BX', self.cli('help').stdout)
         self.assertIn('BX version', self.cli('version').stdout)

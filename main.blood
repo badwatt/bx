@@ -39,7 +39,7 @@ priv fn workflow(c: Config, ui: Session) -> bool needs { std.sys.Process, std.sy
     if runs(c, "pull") {
         title(ui, "Git Pull")?
         let prefix = execute(ui, ["git", "-C", repo.clone(), "rev-parse", "--show-prefix"], capture: true)?
-        if !prefix.stdout.trim().is_empty() { fail Failure { message: "Expected the root of a Git repository" } }
+        if prefix.stdout != "" && prefix.stdout != "\n" { fail Failure { message: "Expected the root of a Git repository" } }
         let _ = execute(ui, ["env", "GIT_TERMINAL_PROMPT=0", "git", "-C", repo.clone(), "pull", "--ff-only"])?
     }
     if runs(c, "flake") {
@@ -87,15 +87,18 @@ priv fn start() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sy
         args.push(move s)
     }
     let c = parse(args)?
+    let tty = std.sys.Stdio.is_tty(1)
+    let mode = c.values.get("color") ?? (std.sys.Env.var("COLOR") ?? "")
+    let color = mode == "true" || (mode != "false" && tty)
     if !c.info.is_empty() {
-        out(match c.info { "help" => HELP, "bash" => BASH, "fish" => FISH, "zsh" => ZSH, _ => "BX version: 0.1.0\n" })?
+        let text = match c.info { "help" => HELP, "bash" => BASH, "fish" => FISH, "zsh" => ZSH, _ => "BX version: 0.1.0\n" }
+        if color && (c.info == "help" || c.info == "version") { out("\x1b[1;36m$text\x1b[0m")? }
+        else { out(text)? }
         return 0
     }
     defaults(mut c)
     let dry = has(c, "dry-run")
-    let tty = std.sys.Stdio.is_tty(1)
-    let color = c.values.get("color") ?? (std.sys.Env.var("COLOR") ?? "")
-    let ui = Session { dry, color: color == "true" || (color != "false" && tty), progress: !dry && tty && (std.sys.Env.var("TERM") ?? "") != "dumb" }
+    let ui = Session { dry, color, progress: !dry && tty && (std.sys.Env.var("TERM") ?? "") != "dumb" }
     let done = workflow(c, ui) catch {
         Failure { message, code } => { status(ui, "error", "Update failed")?; fail Failure { message, code } },
         std.sys.IoError { kind, path } => { status(ui, "error", "I/O failed")?; fail std.sys.IoError { kind, path } },

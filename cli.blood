@@ -22,7 +22,7 @@ priv fn short_name(ch: u8) -> str fails { Invalid } {
     match ch {
         'r' => "repo", 'n' => "hostname", 'k' => "keep", 'j' => "jobs", 'c' => "cores",
         'u' => "update", 'y' => "yes", 'd' => "diff", 'h' => "help", 'v' => "version",
-        _ => fail Invalid { message: "Unknown short flag" },
+        _ => fail Invalid { message: "Unknown flag in short options" },
     }
 }
 
@@ -97,7 +97,14 @@ priv fn parse(args: Vec<str>) -> Config fails { Invalid } {
                     }
                     s = std.text.join(steps, ",")
                 }
-                if !valid(key, s) { fail Invalid { message: "Invalid value for --$key" } }
+                if !valid(key, s) {
+                    let message = match key {
+                        "only" => "Unknown step in --only: $s",
+                        "completions" => "Unknown shell: $s",
+                        _ => "Invalid value for --$key",
+                    }
+                    fail Invalid { message }
+                }
                 if key == "completions" { c.info = s.clone(); break }
             },
             "diff" => {
