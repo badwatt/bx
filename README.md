@@ -34,17 +34,17 @@ cd bx
 nix build --no-link --print-out-paths
 nix flake check
 nix develop
-blood check && blood lint && blood test
-blood build --release -o bx
-python3 tests/integration.py
+make test
 ```
 
 For declarative installation, add `inputs.bx.url = "github:badwatt/bx";` and include `inputs.bx.packages.${pkgs.system}.default` in `environment.systemPackages`. The flake installs `man bx` and Bash, Zsh and Fish completions. Use `--no-link` for development builds because Blood rejects a `result` symlink at the package root.
 
 CI verifies the compiler archive, checks the code and tests the release binary on both architectures. Integration tests use an isolated `PATH` and temporary fixtures. They do not switch a running machine.
 
-## Differences from rx
+## Embedded ROM and dix
 
-- `--rom=true` uses a Blood renderer for Nix internal JSON, including build messages and timed `NH_ROM_LOG` recordings. It does not reproduce ROM's interactive dashboard or historical estimates. Set `--rom=false` for native Nix output.
-- `--diff` uses `nix store diff-closures` instead of linking dix. `--diff=full` also prints every removed and added store path.
+Blood owns argument parsing, the workflow, child processes and recording. `make bridge` builds the [Rust static library](bridge/) that Blood links through [four C ABI functions](native.blood). Run it before using `blood` directly and after changing Rust code. The flake builds the same archive with locked dependencies. Neither `rom` nor `dix` needs to be on `PATH`. See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+- `--rom=true` streams Nix internal JSON into ROM's dashboard, with build history and a plain final report when redirected. Set `NH_ROM_LOG` to record timed JSON lines. `--rom=false` leaves stderr untouched.
+- `--diff` compares snapshots using dix and its SQLite store backend. `--diff=full` includes entries hidden by the default report.
 - Previews use placeholders for unavailable builds and previous generations. They may probe the systemd version but never invoke sudo.

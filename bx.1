@@ -53,7 +53,8 @@ unless \fB\-\-only\fR says otherwise.
 .TP
 .BR \-d ", " \-\-diff
 Show the closure diff between the previous and current generation.
-\fB\-\-diff=full\fR also lists every added and removed store path.
+The embedded dix library reads the local store. \fB\-\-diff=full\fR includes
+entries hidden by the default report.
 .TP
 .BR \-y ", " \-\-yes
 Assume yes for every prompt.
@@ -120,7 +121,9 @@ profile step are echoed; nothing runs, \fBsudo\fR is never invoked and no
 credentials are cached.
 .TP
 .BI \-\-rom= \fITRUE\fR|\fIFALSE\fR
-Render Nix internal JSON messages and activity titles in bx (enabled by default).
+Render Nix internal JSON with embedded ROM (enabled by default). ROM saves
+build history and displays a live dashboard on a supported terminal.
+Set \fBNH_ROM_LOG\fR to a file path to record timed JSON lines.
 Pass \fBfalse\fR to leave rebuild logs untouched.
 .TP
 .BI \-\-color= \fITRUE\fR|\fIFALSE\fR

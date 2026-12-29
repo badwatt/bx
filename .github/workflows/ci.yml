@@ -19,6 +19,14 @@ jobs:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - run: nix flake check --no-write-lock-file -L
       - run: nix develop -c actionlint .github/workflows/ci.yml
+      - name: Exercise dix against the local Nix store
+        run: |
+          BX_TEST_OLD=$(nix store add-path LICENSE)
+          BX_TEST_NEW=$(nix store add-path README.md)
+          export BX_TEST_OLD BX_TEST_NEW
+          archive=$(nix build .#bridge --no-link --print-out-paths)
+          install -Dm644 "$archive/lib/libbx_bridge.a" native/libbx_bridge.a
+          nix develop -c blood test -k dix
   test:
     name: Linux ${{ matrix.arch }}
     strategy:
@@ -48,6 +56,12 @@ jobs:
           tar -xf blood.tar.gz -C blood-sdk
           echo "$RUNNER_TEMP/blood-sdk" >> "$GITHUB_PATH"
           clang --version
+      - name: Check and compile the static bridge
+        run: |
+          cargo fmt --manifest-path bridge/Cargo.toml --check
+          cargo clippy --manifest-path bridge/Cargo.toml --locked --release --all-targets -- -D warnings
+          cargo test --manifest-path bridge/Cargo.toml --locked --release
+          make bridge
       - name: Check and test
         run: |
           blood check
@@ -58,7 +72,7 @@ jobs:
           blood build --release -o bx
           python3 tests/integration.py
           ./bx --completions bash | bash -n
-          tar -czf bx-linux-${{ matrix.arch }}.tar.gz bx bx.1 LICENSE README.md
+          tar -czf bx-linux-${{ matrix.arch }}.tar.gz bx bx.1 LICENSE README.md THIRD_PARTY_NOTICES.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bx-linux-${{ matrix.arch }}
