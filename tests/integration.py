@@ -1,5 +1,6 @@
 """Exercise the compiled CLI with an isolated PATH; never invoke real Nix or sudo."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -78,8 +79,13 @@ class Cli(unittest.TestCase):
         self.assertNotIn('nix build', log)
 
     def test_rebuild_failure(self):
+        record = self.root / 'build.jsonl'
+        self.env['NH_ROM_LOG'] = str(record)
         p = self.cli('-y', code=1)
         self.assertIn('building test', p.stderr)
+        event = json.loads(record.read_text())
+        self.assertGreaterEqual(event['t'], 0)
+        self.assertTrue(event['line'].startswith('@nix '))
         log = self.trace.read_text()
         self.assertIn('add .', log)
         self.assertIn('nix build', log)

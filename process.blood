@@ -60,20 +60,43 @@ priv fn preview(argv: Vec<str>, cwd: str) -> str {
 priv fn log_line(line: str) -> str {
     if !line.starts_with("@nix ") { return line.clone() }
     let .Ok(event) = try std.json.Value.parse(line[5..]) else { return line.clone() }
+    if event.get_view("type") is .Some(kind) && kind.as_u64() == .Some(101) {
+        if event.get_view("fields") is .Some(fields) && (try fields.at(0)) is .Ok(first) { return first.as_str() ?? "" }
+    }
     for key in ["msg", "text"] {
         if event.get_view(key) is .Some(v) { return v.as_str() ?? "" }
     }
     ""
 }
 
-priv fn render(lines: str) needs { std.sys.Stdio } {
+@derive(std.Json)
+priv struct Record { t: f64, line: str }
+
+priv fn render(lines: str, file: Option<std.os.Fd>, start: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     for line in lines.lines() {
+        if file is .Some(fd) {
+            let t = (std.sys.Clock.now() - start).to_f64() / 1000000000.0
+            let record = std.json.encode(Record { t, line: line.clone() })
+            std.sys.Fs.write_all(fd, "$record\n")?
+        }
         let msg = log_line(line)
         if !msg.is_empty() { std.sys.Stdio.eprintln(msg) }
     }
 }
 
-priv fn monitor(mut child: std.sys.IoChild, ui: Session, logs: bool, renew: bool) needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+priv fn close_log(move file: Option<std.os.Fd>) needs { std.sys.Fs, std.sys.Stdio } {
+    match move file {
+        .Some(fd) => if (try std.sys.Fs.close(move fd)) is .Err { std.sys.Stdio.eprintln("Warning: could not close build log") },
+        .None => (),
+    }
+}
+
+priv fn monitor(mut child: std.sys.IoChild, ui: Session, logs: bool, renew: bool) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let file: Option<std.os.Fd> = if logs && std.sys.Env.var("NH_ROM_LOG") is .Some(path) {
+        .Some(std.sys.Fs.open(path, .Truncate)?)
+    } else { .None }
+    defer close_log(move file)
     let pending = std.bytes.Bytes.new()
     let ticks: u64 = 0
     while child.wait_within(100000000)? is .None {
@@ -92,7 +115,7 @@ priv fn monitor(mut child: std.sys.IoChild, ui: Session, logs: bool, renew: bool
             let end: u64 = 0
             for i in 0..bytes.len() { if bytes[i] == '\n' { end = i + 1 } }
             if end > 0 {
-                render(std.text.from_utf8_lossy(bytes[..end]))
+                render(std.text.from_utf8_lossy(bytes[..end]), file, start)?
                 let rest = std.bytes.Bytes.new()
                 rest.push_bytes(bytes[end..])
                 pending = move rest
@@ -101,13 +124,13 @@ priv fn monitor(mut child: std.sys.IoChild, ui: Session, logs: bool, renew: bool
     }
     if logs {
         while child.read_stderr_some(mut pending)? > 0 {}
-        if !pending.is_empty() { render(std.text.from_utf8_lossy(pending.view_of())) }
+        if !pending.is_empty() { render(std.text.from_utf8_lossy(pending.view_of()), file, start)? }
     }
 }
 
 priv struct Options { capture: bool = false, cwd: str = "", logs: bool = false, allow_failure: bool = false }
 
-priv fn execute(ui: Session, argv: Vec<str>, opts: Options = Options {}) -> std.sys.Output needs { std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+priv fn execute(ui: Session, argv: Vec<str>, opts: Options = Options {}) -> std.sys.Output needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
     let Options { capture, cwd, logs, allow_failure } = opts
     if ui.dry {
         out("$$ ${preview(argv, cwd)}\n")?
@@ -120,18 +143,18 @@ priv fn execute(ui: Session, argv: Vec<str>, opts: Options = Options {}) -> std.
         stdin: .Inherit, stdout: if capture { .Capture } else { .Inherit },
         stderr: if logs { .Capture } else { .Inherit }, own_group: false, reset_sigpipe: true,
     })?
-    if (try monitor(mut child, ui, logs, argv.len() > 1 && argv[0] == "sudo" && argv[1] != "-v")) is .Err(e) {
+    let monitored = try monitor(mut child, ui, logs, argv.len() > 1 && argv[0] == "sudo" && argv[1] != "-v")
+    if monitored is .Err(e) {
         child.abort()
         fail e
     }
     let result = child.close()?
-    if logs { render(result.stderr) }
     if result.status is .Signal(n) { fail Failure { message: "${argv[0]} killed by signal $n", code: 128 + n } }
     if !allow_failure && result.status != .Code(0) { fail Failure { message: "${argv[0]} failed" } }
     move result
 }
 
-priv fn sudo_auth(ui: Session) needs { std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+priv fn sudo_auth(ui: Session) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
     if ui.dry { return }
     let cmd = std.sys.command("sudo")
     cmd.args = ["-n", "true"]
