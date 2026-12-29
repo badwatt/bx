@@ -1,0 +1,16 @@
+[package]
+name = "bx-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+dix = { version = "3.0.0", default-features = false, features = ["store"] }
+rom = { version = "0.6.2", default-features = false }
+# Unify dix's SQLite dependency so deployment needs no shared SQLite library.
+rusqlite = { version = "0.40", features = ["bundled"] }
+yansi = "1.0.1"
