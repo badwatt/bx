@@ -1,6 +1,8 @@
 """Exercise the compiled CLI with an isolated PATH; never invoke real Nix or sudo."""
 
 import json
+import pty
+import termios
 import os
 from pathlib import Path
 import subprocess
@@ -30,7 +32,7 @@ if name == 'update':
     assert os.getcwd() == os.environ['HOME']
     assert args == ['a;b', '$HOME']
 if name == 'nix' and args[0] == 'build':
-    print('@nix {"action":"msg","msg":"building test"}', file=sys.stderr)
+    print('@nix {"action":"msg","level":0,"msg":"building test"}', file=sys.stderr)
     sys.exit(1)
 if name == 'interrupt':
     os.kill(os.getpid(), signal.SIGTERM)
@@ -59,7 +61,7 @@ class Cli(unittest.TestCase):
     def test_preview(self):
         text = self.cli('-uy', '--dry-run', '--diff=full', '--keep-since=3d', '--no-systemd-run',
                         '--install-bootloader', '--specialisation=work', '--', '--offline').stdout
-        for token in ('--ff-only', 'flake update', '--offline', 'diff-closures', 'path-info',
+        for token in ('--ff-only', 'flake update', '--offline', 'dix diff --diff=full',
                       'specialisation/work', 'NIXOS_INSTALL_BOOTLOADER=1', '+10', '3d', 'store gc'):
             self.assertIn(token, text)
         self.assertNotIn('\x1b', text)
@@ -83,6 +85,9 @@ class Cli(unittest.TestCase):
         self.env['NH_ROM_LOG'] = str(record)
         p = self.cli('-y', code=1)
         self.assertIn('building test', p.stderr)
+        self.assertIn('Finished', p.stderr)
+        self.assertNotIn('@nix', p.stderr)
+        self.assertTrue((self.root / '.local/state/rom/build-reports-v1.csv').exists())
         event = json.loads(record.read_text())
         self.assertGreaterEqual(event['t'], 0)
         self.assertTrue(event['line'].startswith('@nix '))
@@ -91,6 +96,27 @@ class Cli(unittest.TestCase):
         self.assertIn('nix build', log)
         self.assertNotIn('sudo', log)
         self.assertFalse(list(self.root.glob('bx-*')))
+
+    def test_rom_dashboard(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        termios.tcsetwinsize(slave, (30, 100))
+        self.env['TERM'] = 'xterm'
+        p = subprocess.run([BX, '--only=rebuild', '-y'], env=self.env,
+                           stdin=slave, stdout=slave, stderr=slave, timeout=10)
+        self.assertEqual(p.returncode, 1)
+        os.set_blocking(master, False)
+        output = os.read(master, 16384)
+        self.assertIn(b'building test', output)
+        self.assertIn(b'Finished', output)
+        self.assertNotIn(b'@nix', output)
+
+    def test_rom_disabled(self):
+        p = self.cli('-y', '--only=rebuild', '--rom=false', code=1)
+        self.assertIn('@nix', p.stderr)
+        self.assertNotIn('Finished', p.stderr)
+        self.assertNotIn('internal-json', self.trace.read_text())
 
     def test_not_repo_root(self):
         self.env['PREFIX'] = '1'

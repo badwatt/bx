@@ -26,7 +26,7 @@ priv fn show_config(c: Config, ui: Session) needs { std.sys.Stdio } fails { std.
     }
 }
 
-priv fn workflow(c: Config, ui: Session) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
+priv fn workflow(c: Config, ui: Session) -> bool needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
     let back = has(c, "rollback") || has(c, "rollback-to")
     if !back && runs(c, "rebuild") && value(c, "hostname").is_empty() {
         fail Failure { message: "Cannot determine hostname; pass --hostname" }
@@ -80,7 +80,7 @@ priv fn workflow(c: Config, ui: Session) -> bool needs { std.sys.Process, std.sy
     true
 }
 
-priv fn start() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Invalid, Failure, std.sys.IoError } {
+priv fn start() -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Invalid, Failure, std.sys.IoError } {
     let args: Vec<str> = []
     while std.sys.Env.arg_bytes(args.len()) is .Some(bytes) {
         let s = bytes.to_str() catch { _ => fail Invalid { message: "Arguments must be valid UTF-8" } }
@@ -109,7 +109,7 @@ priv fn start() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sy
 
 pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     std.sys.Process.ignore_sigpipe()
-    start() catch {
+    provide { Native } { start() catch {
         Invalid { message } => { std.sys.Stdio.eprintln("Error: $message"); 2 },
         Failure { message, code } => { std.sys.Stdio.eprintln("Error: $message"); code },
         std.sys.IoError { kind, path } => {
@@ -117,5 +117,5 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.
             std.sys.Stdio.eprintln("Error: $path ($kind)")
             1
         },
-    }
+    } }
 }

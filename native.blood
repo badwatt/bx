@@ -1,0 +1,18 @@
+namespace bx
+
+priv extern service Native {
+    fn diff(old: [u8], new: [u8], full: bool, color: bool) -> i32 = "bx_diff"
+    fn begin(color: bool) -> i32 = "bx_rom_start"
+    fn feed(bytes: [u8]) -> i32 = "bx_rom_feed"
+    fn finish(success: bool) -> i32 = "bx_rom_finish"
+}
+
+test "dix compares local store snapshots when fixtures are provided" {
+    provide { Native, std.sys.SystemEnv } {
+        assert Native.diff("/nonexistent-bx-generation", "/nonexistent-bx-target", false, false) == 1
+        if std.sys.Env.var("BX_TEST_OLD") is .Some(old) && std.sys.Env.var("BX_TEST_NEW") is .Some(new) {
+            assert Native.diff(old, new, false, false) == 0
+            assert Native.diff(old, new, true, false) == 0
+        }
+    }
+}

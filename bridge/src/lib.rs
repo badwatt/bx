@@ -153,8 +153,22 @@ impl Monitor {
             self.write_logs(result.output)?;
         }
         self.stream.engine_mut().poll_lookups(now);
-        self.terminal
-            .render(self.stream.engine().state(), &self.render, now, false)?;
+        self.frame(now, false)
+    }
+
+    fn frame(&mut self, now: f64, last: bool) -> io::Result<()> {
+        let state = self.stream.engine().state();
+        // A redirected PTY may lack a controlling terminal for size queries.
+        if self
+            .terminal
+            .render(state, &self.render, now, last)
+            .is_err()
+        {
+            self.terminal.retire()?;
+        }
+        if last && self.terminal.is_retired() {
+            self.terminal.append_final(state, &self.render, now)?;
+        }
         Ok(())
     }
 
@@ -165,12 +179,7 @@ impl Monitor {
         if success {
             self.stream.engine_mut().mark_planned_available();
         }
-        let state = self.stream.engine().state();
-        if self.terminal.is_retired() {
-            self.terminal.append_final(state, &self.render, now)?;
-        } else {
-            self.terminal.render(state, &self.render, now, true)?;
-        }
+        self.frame(now, true)?;
         self.terminal.finish()?;
         self.stream
             .engine()
@@ -221,10 +230,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_slice_is_rejected_before_access() {
+        // SAFETY: null inputs are explicitly checked before dereferencing.
+        unsafe {
+            assert!(bytes(std::ptr::null(), 0).is_ok_and(<[u8]>::is_empty));
+            assert!(bytes(std::ptr::null(), 1).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires two store paths, exercised by the Nix integration job"]
     fn diff_real_store_paths() {
-        let Some(old) = std::env::var_os("BX_TEST_OLD") else {
-            return;
-        };
+        let old = std::env::var_os("BX_TEST_OLD").expect("first store path");
         let new = std::env::var_os("BX_TEST_NEW").expect("second store path");
         for full in [false, true] {
             let report =

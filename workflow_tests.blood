@@ -10,13 +10,6 @@ test "preview quotes shell metacharacters without running them" {
     assert preview(["echo", "a'b", "$$HOME"], "/a b") == "(cd '/a b' && echo 'a'\\''b' '$$HOME')"
 }
 
-test "Nix log events and plain diagnostics" {
-    assert log_line(r#"@nix {"action":"msg","msg":"oops"}"#) == "oops"
-    assert log_line(r#"@nix {"action":"start","text":"building"}"#) == "building"
-    assert log_line("@nix bad") == "@nix bad"
-    assert log_line("plain") == "plain"
-}
-
 test "confirmation consumes one line and rejects closed stdin" {
     provide { std.sys.Stdio.Capture } {
         let ui = Session { dry: false, color: false, progress: false }

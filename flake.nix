@@ -54,8 +54,20 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          bridge = pkgs.rustPlatform.buildRustPackage {
+            pname = "bx-bridge";
+            version = field "version";
+            src = ./bridge;
+            cargoLock.lockFile = ./bridge/Cargo.lock;
+            # nixpkgs forces system SQLite during cargoSetup; the static archive must include it.
+            preBuild = "export LIBSQLITE3_SYS_USE_PKG_CONFIG=0";
+            installPhase = ''
+              install -Dm644 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/libbx_bridge.a $out/lib/libbx_bridge.a
+            '';
+          };
         in
         rec {
+          inherit bridge;
           default = bx;
           bx = pkgs.stdenvNoCC.mkDerivation {
             pname = "bx";
@@ -65,7 +77,8 @@
             BLOOD_CPU = "generic";
             buildPhase = ''
               export HOME=$TMPDIR/home
-              mkdir -p "$HOME"
+              mkdir -p "$HOME" native
+              cp ${bridge}/lib/libbx_bridge.a native/
               blood check
               blood lint
               blood test
@@ -76,6 +89,7 @@
             installPhase = ''
               install -Dm755 bx $out/bin/bx
               installManPage bx.1
+              install -Dm644 THIRD_PARTY_NOTICES.md $out/share/doc/bx/THIRD_PARTY_NOTICES.md
               installShellCompletion --cmd bx --bash <(./bx --completions bash) --fish <(./bx --completions fish) --zsh <(./bx --completions zsh)
             '';
             meta.mainProgram = "bx";
@@ -88,7 +102,7 @@
       });
       devShells = each (system: {
         default = nixpkgs.legacyPackages.${system}.mkShell {
-          packages = tools system ++ [ nixpkgs.legacyPackages.${system}.actionlint ];
+          packages = tools system ++ (with nixpkgs.legacyPackages.${system}; [ actionlint cargo rustc clippy rustfmt ]);
         };
       });
     };

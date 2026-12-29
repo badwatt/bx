@@ -50,7 +50,7 @@ priv fn specialised(c: Config, system: str, dry: bool) -> str needs { std.sys.Fs
     system.clone()
 }
 
-priv fn activate(c: Config, ui: Session, system: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
+priv fn activate(c: Config, ui: Session, system: str) needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
     let target = specialised(c, system, ui.dry)?
     if !ui.dry && !std.sys.Fs.exists("$target/bin/switch-to-configuration")? {
         fail Failure { message: "Missing switch-to-configuration" }
@@ -62,7 +62,7 @@ priv fn activate(c: Config, ui: Session, system: str) needs { std.sys.Process, s
     if test_run.status != .Code(0) { out("Activation failed; added the generation to the bootloader anyway.\n")? }
 }
 
-priv fn rebuild(c: Config, ui: Session) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
+priv fn rebuild(c: Config, ui: Session) needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
     title(ui, "NixOS Rebuild")?
     let dir = "${std.sys.temp_dir()}/bx-${std.sys.Process.pid()}"
     if !ui.dry { std.sys.Fs.create_dir_mode(dir, 448)? }
@@ -99,7 +99,7 @@ priv fn previous(active: str) -> str needs { std.sys.Fs } fails { Failure, std.s
     "$PROFILE-$best-link"
 }
 
-priv fn rollback(c: Config, ui: Session) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
+priv fn rollback(c: Config, ui: Session) needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
     title(ui, "NixOS Rollback")?
     let old = if ui.dry { PROFILE } else { current()? }
     let target = if has(c, "rollback-to") { "$PROFILE-${value(c, "rollback-to")}-link" } else if ui.dry { "<previous-generation>" } else { previous(old)? }
@@ -114,18 +114,13 @@ priv fn rollback(c: Config, ui: Session) needs { std.sys.Process, std.sys.Stdio,
     }
 }
 
-priv fn diff(c: Config, ui: Session, old: str, new: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failure, std.sys.IoError } {
-    let _ = execute(ui, ["nix", "store", "diff-closures", old.clone(), new.clone()])?
-    if value(c, "diff") == "full" {
-        let before = execute(ui, ["nix", "path-info", "--recursive", old.clone()], capture: true)?
-        let after = execute(ui, ["nix", "path-info", "--recursive", new.clone()], capture: true)?
-        show_delta(before.stdout, after.stdout, "-")?
-        show_delta(after.stdout, before.stdout, "+")?
+priv fn diff(c: Config, ui: Session, old: str, new: str) needs { Native, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let full = value(c, "diff") == "full"
+    if ui.dry {
+        let mode = if full { "--diff=full" } else { "--diff" }
+        out("$$ dix diff $mode ${quote(old)} ${quote(new)}\n")?
+        return
     }
-}
-
-priv fn show_delta(a: str, b: str, sign: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let known: Map<str, bool> = Map.new()
-    for line in b.lines() { known.insert(line.clone(), true) }
-    for line in a.lines() { if !known.contains(line) { out("$sign $line\n")? } }
+    let code = Native.diff(old, new, full, ui.color)
+    if code != 0 { fail Failure { message: "Failed to compute closure diff", code: code.to_u8() } }
 }

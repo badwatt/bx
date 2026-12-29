@@ -3,4 +3,11 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.26"
     entry: "bx.main"
+    ffi: Ffi {
+        symbols: ["bx_diff", "bx_rom_start", "bx_rom_feed", "bx_rom_finish"]
+        linux: Link {
+            lib_dirs: ["native"]
+            libs: ["bx_bridge", "dl", "pthread", "m"]
+        }
+    }
 }
