@@ -1,0 +1,116 @@
+namespace bx
+
+priv struct Invalid { message: str }
+priv struct Config {
+    values: Map<str, str> = Map.new(),
+    extra: Vec<str> = [],
+    info: str = "",
+}
+
+priv fn value(c: Config, key: str) -> str { c.values.get(key) ?? "" }
+priv fn has(c: Config, key: str) -> bool { c.values.contains(key) }
+priv fn runs(c: Config, step: str) -> bool {
+    if has(c, "only") { return value(c, "only").split(",").contains(step) }
+    match step {
+        "flake" => has(c, "update") || has(c, "update-command"),
+        "diff" => has(c, "diff"),
+        _ => true,
+    }
+}
+
+priv fn short_name(ch: u8) -> str fails { Invalid } {
+    match ch {
+        'r' => "repo", 'n' => "hostname", 'k' => "keep", 'j' => "jobs", 'c' => "cores",
+        'u' => "update", 'y' => "yes", 'd' => "diff", 'h' => "help", 'v' => "version",
+        _ => fail Invalid { message: "Unknown short flag" },
+    }
+}
+
+priv fn positive(s: str, max: u64) -> bool {
+    let n = std.num.parse_u64(s) ?? 0
+    n > 0 && n <= max
+}
+
+priv fn valid(key: str, s: str) -> bool {
+    if s.trim().is_empty() { return false }
+    match key {
+        "keep" => positive(s, 255),
+        "cores" | "jobs" => positive(s, 65535),
+        "rollback-to" => positive(s, std.u64.MAX),
+        "keep-since" => s.ends_with("d") && positive(s[..s.len() - 1], 4294967295),
+        "rom" | "color" => s == "true" || s == "false",
+        "completions" => s == "bash" || s == "zsh" || s == "fish",
+        "specialisation" => !s.contains("/") && s != "." && s != "..",
+        "only" => {
+            for step in s.split(",") {
+                if !"pull,flake,stage,rebuild,cleanup,diff".split(",").contains(step) { return false }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+priv fn parse(args: Vec<str>) -> Config fails { Invalid } {
+    let c = Config {}
+    c.values.insert("keep", "10")
+    c.values.insert("rom", "true")
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--" { c.extra = args.slice(i, args.len()); break }
+        let key = ""
+        let inline = false
+        let s = ""
+        if arg.starts_with("--") {
+            let end = arg.find("=") ?? arg.len()
+            key = arg[2..end].clone()
+            inline = end < arg.len()
+            if inline { s = arg[end + 1..].clone() }
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            for j in 1..arg.len() {
+                key = short_name(arg.byte(j))?
+                if key == "help" || key == "version" { break }
+                if j + 1 < arg.len() {
+                    if key != "update" && key != "yes" && key != "diff" {
+                        fail Invalid { message: "Value flag must be last in $arg" }
+                    }
+                    c.values.insert(key.clone(), "true")
+                }
+            }
+        } else if args.len() == 1 && (arg == "help" || arg == "version") {
+            key = arg.clone()
+        } else { fail Invalid { message: "Unknown argument: $arg" } }
+        match key {
+            "repo" | "hostname" | "keep" | "jobs" | "cores" | "only" | "update-command" | "keep-since" | "rollback-to" | "builders" | "specialisation" | "rom" | "color" | "completions" => {
+                if !inline {
+                    if i >= args.len() || args[i].starts_with("-") { fail Invalid { message: "Missing value for --$key" } }
+                    s = args[i].clone()
+                    i += 1
+                }
+                if key == "only" {
+                    let steps: Vec<str> = []
+                    for part in s.split(",") {
+                        let name = part.trim()
+                        steps.push(if name == "update" { "flake" } else { name.clone() })
+                    }
+                    s = std.text.join(steps, ",")
+                }
+                if !valid(key, s) { fail Invalid { message: "Invalid value for --$key" } }
+                if key == "completions" { c.info = s.clone(); break }
+            },
+            "diff" => {
+                if inline && s != "full" { fail Invalid { message: "Expected --diff or --diff=full" } }
+            },
+            "yes" | "update" | "dry-run" | "keep-going" | "fallback" | "repair" | "accept-flake-config" | "no-specialisation" | "rollback" | "install-bootloader" | "no-systemd-run" | "continue-on-activation-failure" | "help" | "version" => {
+                if inline { fail Invalid { message: "--$key takes no value" } }
+                if key == "help" || key == "version" { c.info = key.clone(); break }
+                s = "true"
+            },
+            _ => fail Invalid { message: "Unknown flag: --$key" },
+        }
+        c.values.insert(move key, move s)
+    }
+    move c
+}

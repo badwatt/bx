@@ -1,0 +1,13 @@
+namespace bx
+
+test "only overrides flags, preserves literal build arguments" {
+    let c = parse(["-uyd", "--only=rebuild,cleanup", "--", "--option", "a b"])?
+    assert !runs(c, "flake") && !runs(c, "diff") && runs(c, "cleanup")
+    assert c.extra == ["--option", "a b"]
+}
+
+test "invalid inputs cannot start a workflow" {
+    for arg in ["--keep=256", "--keep=0", "--cores=65536", "--jobs=-1", "--keep-since=0d", "--rollback-to=0", "--only=stage,", "--specialisation=../etc", "--rom=1", "--yes=false", "--unknown"] {
+        assert (try parse([arg.clone()])) is .Err
+    }
+}
