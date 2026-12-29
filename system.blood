@@ -1,0 +1,131 @@
+namespace bx
+
+priv const PROFILE: str = "/nix/var/nix/profiles/system"
+priv const PROFILES: str = "/nix/var/nix/profiles"
+priv const SAMPLE: str = "/nix/store/<toplevel>"
+
+priv fn build_args(c: Config, link: str) -> Vec<str> {
+    let target = "${value(c, "repo")}#nixosConfigurations.${value(c, "hostname")}.config.system.build.toplevel"
+    let args: Vec<str> = ["nix", "build", target, "--print-out-paths", "--out-link", link.clone()]
+    if has(c, "jobs") { args.push("--max-jobs"); args.push(value(c, "jobs")) }
+    if has(c, "cores") { args.push("--cores"); args.push(value(c, "cores")) }
+    if value(c, "rom") == "true" { args.push("--log-format"); args.push("internal-json") }
+    for key in ["keep-going", "fallback", "repair", "accept-flake-config"] {
+        if has(c, key) { args.push("--$key") }
+    }
+    if has(c, "builders") { args.push("--builders"); args.push(value(c, "builders")) }
+    for arg in c.extra { args.push(arg.clone()) }
+    move args
+}
+
+priv fn activation(c: Config, target: str, action: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = ["sudo"]
+    if action == "boot" && has(c, "install-bootloader") {
+        args.push("env")
+        args.push("NIXOS_INSTALL_BOOTLOADER=1")
+    }
+    if !has(c, "no-systemd-run") && (std.sys.Fs.exists("/run/systemd/system") ?? false) {
+        for word in ["systemd-run", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_INSTALL_BOOTLOADER", "-E", "NIXOS_NO_CHECK", "--collect", "--no-ask-password", "--quiet", "--service-type=exec", "--unit=nixos-rebuild-switch-to-configuration"] { args.push(word.clone()) }
+        let cmd = std.sys.command("systemd-run")
+        cmd.args = ["--version"]
+        let version = if (try std.sys.Process.run_status(cmd)) is .Ok(res) { std.text.split_whitespace(res.stdout).get(1) ?? "" } else { "" }
+        if (std.num.parse_u64(version) ?? 0) >= 261 {
+            args.push("--wait"); args.push("--verbose"); args.push("--output=cat")
+        } else { args.push("--pipe") }
+    }
+    args.push("$target/bin/switch-to-configuration")
+    args.push(action.clone())
+    move args
+}
+
+priv fn specialised(c: Config, system: str, dry: bool) -> str needs { std.sys.Fs } fails { Failure } {
+    if has(c, "no-specialisation") { return system.clone() }
+    let explicit = has(c, "specialisation")
+    let name = if explicit { value(c, "specialisation") } else { (std.sys.Fs.read_text("/etc/specialisation") ?? "").trim() }
+    if valid("specialisation", name) {
+        let path = "$system/specialisation/$name"
+        if (dry && explicit) || (!dry && (std.sys.Fs.exists(path) ?? false)) { return path }
+        if explicit { fail Failure { message: "Specialisation not found: $name" } }
+    }
+    system.clone()
+}
+
+priv fn activate(c: Config, ui: Session, system: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let target = specialised(c, system, ui.dry)?
+    if !ui.dry && !std.sys.Fs.exists("$target/bin/switch-to-configuration")? {
+        fail Failure { message: "Missing switch-to-configuration" }
+    }
+    sudo_auth(ui)?
+    let test_run = execute(ui, activation(c, target, "test"), allow_failure: has(c, "continue-on-activation-failure"))?
+    let _ = execute(ui, ["sudo", "nix", "build", "--no-link", "--profile", PROFILE, system.clone()])?
+    let _ = execute(ui, activation(c, target, "boot"))?
+    if test_run.status != .Code(0) { out("Activation failed; added the generation to the bootloader anyway.\n")? }
+}
+
+priv fn rebuild(c: Config, ui: Session) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+    title(ui, "NixOS Rebuild")?
+    let dir = "${std.sys.temp_dir()}/bx-${std.sys.Process.pid()}"
+    if !ui.dry { std.sys.Fs.create_dir_mode(dir, 448)? }
+    defer { if !ui.dry { let _ = try std.sys.Fs.remove_tree(dir) } }
+    let link = if ui.dry { SAMPLE } else { "$dir/result" }
+    let built = execute(ui, build_args(c, link), capture: true, logs: value(c, "rom") == "true")?
+    let system = if ui.dry { SAMPLE } else { built.stdout.trim() }
+    if !system.starts_with("/nix/store/") || system[11..].contains("/") || system.contains("\n") || system.len() <= 11 || system == "/nix/store/.." || system == "/nix/store/." {
+        fail Failure { message: "Expected one Nix store path from the build" }
+    }
+    if runs(c, "diff") { diff(c, ui, "/run/current-system", system)? }
+    activate(c, ui, system)?
+}
+
+priv fn generation(name: str) -> u64 {
+    if !name.starts_with("system-") || !name.ends_with("-link") || name.len() <= 12 { return 0 }
+    std.num.parse_u64(name[7..name.len() - 5]) ?? 0
+}
+
+priv fn current() -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let name = std.path.file_name(std.sys.Fs.read_link(PROFILE)?) ?? ""
+    if generation(name) == 0 { fail Failure { message: "Unknown current generation" } }
+    "$PROFILES/$name"
+}
+
+priv fn previous(active: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let n = generation(std.path.file_name(active) ?? "")
+    let best: u64 = 0
+    for entry in std.sys.Fs.list(PROFILES)? {
+        let candidate = generation(entry.name)
+        if candidate < n && candidate > best && (std.sys.Fs.exists("$PROFILES/${entry.name}") ?? false) { best = candidate }
+    }
+    if best == 0 { fail Failure { message: "No previous system generation" } }
+    "$PROFILE-$best-link"
+}
+
+priv fn rollback(c: Config, ui: Session) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    title(ui, "NixOS Rollback")?
+    let old = if ui.dry { PROFILE } else { current()? }
+    let target = if has(c, "rollback-to") { "$PROFILE-${value(c, "rollback-to")}-link" } else if ui.dry { "<previous-generation>" } else { previous(old)? }
+    if !ui.dry && !std.sys.Fs.exists("$target/bin/switch-to-configuration")? { fail Failure { message: "Generation not found: $target" } }
+    sudo_auth(ui)?
+    let _ = execute(ui, ["sudo", "ln", "-sfn", target.clone(), PROFILE])?
+    let _ = execute(ui, activation(c, target, "switch")) catch {
+        _ => {
+            let _ = execute(ui, ["sudo", "ln", "-sfn", old.clone(), PROFILE])?
+            fail Failure { message: "Rollback failed; previous profile restored" }
+        },
+    }
+}
+
+priv fn diff(c: Config, ui: Session, old: str, new: str) needs { std.sys.Stdio, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let _ = execute(ui, ["nix", "store", "diff-closures", old.clone(), new.clone()])?
+    if value(c, "diff") == "full" {
+        let before = execute(ui, ["nix", "path-info", "--recursive", old.clone()], capture: true)?
+        let after = execute(ui, ["nix", "path-info", "--recursive", new.clone()], capture: true)?
+        show_delta(before.stdout, after.stdout, "-")?
+        show_delta(after.stdout, before.stdout, "+")?
+    }
+}
+
+priv fn show_delta(a: str, b: str, sign: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let known: Map<str, bool> = Map.new()
+    for line in b.lines() { known.insert(line.clone(), true) }
+    for line in a.lines() { if !known.contains(line) { out("$sign $line\n")? } }
+}

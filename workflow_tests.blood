@@ -1,0 +1,43 @@
+namespace bx
+
+test "build options stay separate from the flake and trailing args" {
+    let c = parse(["--repo=/a b", "-n", "dev", "--jobs=4", "--cores=3", "--keep-going", "--builders=ssh://a x86_64-linux", "--", "--offline"])?
+    let args = build_args(c, "/out")
+    assert args == ["nix", "build", "/a b#nixosConfigurations.dev.config.system.build.toplevel", "--print-out-paths", "--out-link", "/out", "--max-jobs", "4", "--cores", "3", "--log-format", "internal-json", "--keep-going", "--builders", "ssh://a x86_64-linux", "--offline"]
+}
+
+test "preview quotes shell metacharacters without running them" {
+    assert preview(["echo", "a'b", "$$HOME"], "/a b") == "(cd '/a b' && echo 'a'\\''b' '$$HOME')"
+}
+
+test "Nix log events and plain diagnostics" {
+    assert log_line(r#"@nix {"action":"msg","msg":"oops"}"#) == "oops"
+    assert log_line(r#"@nix {"action":"start","text":"building"}"#) == "building"
+    assert log_line("@nix bad") == "@nix bad"
+    assert log_line("plain") == "plain"
+}
+
+test "confirmation consumes one line and rejects closed stdin" {
+    provide { std.sys.Stdio.Capture } {
+        let ui = Session { dry: false, color: false, progress: false }
+        std.sys.Stdio.Capture.feed_text("yes\nn\n\n")
+        assert confirm(ui, "first")?
+        assert !confirm(ui, "second")?
+        assert confirm(ui, "default")?
+        assert !confirm(ui, "eof")?
+    }
+}
+
+test "generation numbers exclude unrelated profiles" {
+    assert generation("system-42-link") == 42
+    assert generation("system-link") == 0
+    assert generation("user-5-link") == 0
+}
+
+test "previous generation skips gaps and newer generations" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(PROFILES)?
+        for n in [2u64, 4, 9] { std.sys.write_text("$PROFILE-$n-link", "")? }
+        assert previous("$PROFILE-7-link")? == "$PROFILE-4-link"
+    }
+}

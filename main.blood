@@ -1,0 +1,118 @@
+namespace bx
+
+priv fn hostname() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let proc = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
+    if !proc.is_empty() { return proc }
+    let env = (std.sys.Env.var("HOSTNAME") ?? "").trim()
+    if !env.is_empty() { return env }
+    let result: Option<std.sys.Output> = try std.sys.Process.run(std.sys.command("hostname"))
+    if result is .Some(res) { res.stdout.trim() } else { "" }
+}
+
+priv fn defaults(mut c: Config) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = value(c, "repo")
+    if path == "" { c.values.insert("repo", "$home/.dotfiles") }
+    else if path == "~" || path.starts_with("~/") { c.values.insert("repo", "$home${path[1..]}") }
+    if !has(c, "hostname") { c.values.insert("hostname", hostname()) }
+}
+
+priv fn show_config(c: Config, ui: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    title(ui, "BX Configuration")?
+    for key in ["repo", "hostname", "keep", "update", "update-command", "diff", "jobs", "cores", "only", "dry-run", "rom"] {
+        if key == "update" { out("◉ update = ${runs(c, "flake")}\n")? }
+        else if key == "diff" { out("◉ diff = ${runs(c, "diff")}\n")? }
+        else if has(c, key) { out("◉ $key = ${value(c, key)}\n")? }
+    }
+}
+
+priv fn workflow(c: Config, ui: Session) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+    let back = has(c, "rollback") || has(c, "rollback-to")
+    if !back && runs(c, "rebuild") && value(c, "hostname").is_empty() {
+        fail Failure { message: "Cannot determine hostname; pass --hostname" }
+    }
+    status(ui, "working", "Starting the system update")?
+    show_config(c, ui)?
+    if !has(c, "yes") && !confirm(ui, "Proceed?")? { out("Aborted.\n")?; return false }
+    if back { rollback(c, ui)?; return true }
+    let repo = value(c, "repo")
+    if runs(c, "pull") {
+        title(ui, "Git Pull")?
+        let prefix = execute(ui, ["git", "-C", repo.clone(), "rev-parse", "--show-prefix"], capture: true)?
+        if !prefix.stdout.trim().is_empty() { fail Failure { message: "Expected the root of a Git repository" } }
+        let _ = execute(ui, ["env", "GIT_TERMINAL_PROMPT=0", "git", "-C", repo.clone(), "pull", "--ff-only"])?
+    }
+    if runs(c, "flake") {
+        title(ui, "Nix Update")?
+        if has(c, "update-command") {
+            let words = std.text.split_whitespace(value(c, "update-command"))
+            if words.is_empty() { fail Failure { message: "Empty update command" } }
+            let _ = execute(ui, words, cwd: repo.clone())?
+        } else { let _ = execute(ui, ["nix", "flake", "update", "--flake", repo.clone()])? }
+    }
+    if runs(c, "stage") {
+        let changes = execute(ui, ["git", "-C", repo.clone(), "status", "--porcelain"], capture: true)?
+        if !changes.stdout.trim().is_empty() {
+            title(ui, "Git Changes")?
+            out(changes.stdout)?
+            if !has(c, "yes") && !confirm(ui, "Do you want to add these changes to the stage?")? {
+                out("Changes not added to stage; aborting\n")?
+                return false
+            }
+            let _ = execute(ui, ["git", "-C", repo.clone(), "add", "."])?
+            out("Changes added to git stage successfully\n")?
+        }
+    }
+    if runs(c, "rebuild") { rebuild(c, ui)? }
+    if runs(c, "cleanup") {
+        title(ui, "Nix Cleanup")?
+        sudo_auth(ui)?
+        for age in ["+${value(c, "keep")}", value(c, "keep-since")] {
+            if !age.is_empty() { let _ = execute(ui, ["sudo", "nix-env", "--profile", PROFILE, "--delete-generations", age.clone()])? }
+        }
+        let _ = execute(ui, ["sudo", "nix", "store", "gc"])?
+    }
+    if runs(c, "diff") {
+        title(ui, "Nix Diff")?
+        let old = if ui.dry { "<previous-generation>" } else { previous(current()?)? }
+        diff(c, ui, old, PROFILE)?
+    }
+    true
+}
+
+priv fn start() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Invalid, Failure, std.sys.IoError } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg_bytes(args.len()) is .Some(bytes) {
+        let s = bytes.to_str() catch { _ => fail Invalid { message: "Arguments must be valid UTF-8" } }
+        args.push(move s)
+    }
+    let c = parse(args)?
+    if !c.info.is_empty() {
+        out(match c.info { "help" => HELP, "bash" => BASH, "fish" => FISH, "zsh" => ZSH, _ => "BX version: 0.1.0\n" })?
+        return 0
+    }
+    defaults(mut c)
+    let dry = has(c, "dry-run")
+    let tty = std.sys.Stdio.is_tty(1)
+    let color = c.values.get("color") ?? (std.sys.Env.var("COLOR") ?? "")
+    let ui = Session { dry, color: color == "true" || (color != "false" && tty), progress: !dry && tty && (std.sys.Env.var("TERM") ?? "") != "dumb" }
+    let done = workflow(c, ui) catch {
+        Failure { message, code } => { status(ui, "error", "Update failed")?; fail Failure { message, code } },
+        std.sys.IoError { kind, path } => { status(ui, "error", "I/O failed")?; fail std.sys.IoError { kind, path } },
+    }
+    if done { status(ui, "done", "System update finished")? } else { status(ui, "idle", "Aborted")? }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    std.sys.Process.ignore_sigpipe()
+    start() catch {
+        Invalid { message } => { std.sys.Stdio.eprintln("Error: $message"); 2 },
+        Failure { message, code } => { std.sys.Stdio.eprintln("Error: $message"); code },
+        std.sys.IoError { kind, path } => {
+            if kind is .BrokenPipe { return 141 }
+            std.sys.Stdio.eprintln("Error: $path ($kind)")
+            1
+        },
+    }
+}

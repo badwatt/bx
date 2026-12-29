@@ -1,0 +1,143 @@
+namespace bx
+
+priv struct Failure { message: str, code: u8 = 1 }
+@derive(Copy)
+priv struct Session {
+    dry: bool,
+    color: bool,
+    progress: bool,
+}
+
+priv fn out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+priv fn title(ui: Session, s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let edge = std.text.repeat("*", s.len() + 4)
+    let label = if ui.color { "\x1b[1;36m$s\x1b[0m" } else { s.clone() }
+    out("\n$edge\n* $label *\n$edge\n")?
+}
+
+priv const PULSE: str = "\x1b]9;4;3;0\x1b\\"
+priv fn status(ui: Session, state: str, msg: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !ui.progress { return }
+    let encoded = std.enc.base64_str(msg, .Standard)
+    let bar = if state == "working" { PULSE } else { "\x1b]9;4;0;0\x1b\\" }
+    out("\x1b]7501;state=$state:app=bx:msg=$encoded\x1b\\$bar")?
+}
+
+priv fn confirm(ui: Session, prompt: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    status(ui, "blocked:kind=permission", "Waiting for confirmation")?
+    out("\n$prompt (Y/n): ")?
+    let b = std.bytes.Bytes.new()
+    while b.len() < 1024 {
+        if std.sys.Stdio.read_in_max(mut b, 1)? == 0 {
+            if b.is_empty() { return false }
+            break
+        }
+        if b.view_of()[b.len() - 1] == '\n' { break }
+        if b.len() == 1024 { return false }
+    }
+    let answer = std.text.ascii_lower_str((b.to_str() ?? "invalid").trim())
+    let ok = answer == "" || answer == "y" || answer == "yes"
+    if ok { status(ui, "working", "Continuing")? }
+    ok
+}
+
+priv fn quote(s: str) -> str {
+    let safe = std.bytes.of_str("_@%+=:,./-")
+    if !s.is_empty() && (std.bytes.of_str(s).all { b => std.text.is_ascii_alnum(b) || safe.contains(b) }) { return s.clone() }
+    "'${s.replace("'", "'\\''")}'"
+}
+
+priv fn preview(argv: Vec<str>, cwd: str) -> str {
+    let words: Vec<str> = []
+    for arg in argv { words.push(quote(arg)) }
+    let line = std.text.join(words, " ")
+    if cwd.is_empty() { line } else { "(cd ${quote(cwd)} && $line)" }
+}
+
+priv fn log_line(line: str) -> str {
+    if !line.starts_with("@nix ") { return line.clone() }
+    let .Ok(event) = try std.json.Value.parse(line[5..]) else { return line.clone() }
+    for key in ["msg", "text"] {
+        if event.get_view(key) is .Some(v) { return v.as_str() ?? "" }
+    }
+    ""
+}
+
+priv fn render(lines: str) needs { std.sys.Stdio } {
+    for line in lines.lines() {
+        let msg = log_line(line)
+        if !msg.is_empty() { std.sys.Stdio.eprintln(msg) }
+    }
+}
+
+priv fn monitor(mut child: std.sys.IoChild, ui: Session, logs: bool, renew: bool) needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let pending = std.bytes.Bytes.new()
+    let ticks: u64 = 0
+    while child.wait_within(100000000)? is .None {
+        if ui.progress { out(PULSE)? }
+        ticks += 1
+        if renew && ticks % 600 == 0 {
+            let check = std.sys.command("sudo")
+            check.args = ["-n", "-v"]
+            if (try std.sys.Process.run_status(check)) is .Err {
+                std.sys.Stdio.eprintln("Warning: could not refresh sudo credentials")
+            }
+        }
+        if logs {
+            let _ = child.read_stderr_within(mut pending, 0) ?? 0
+            let bytes = pending.view_of()
+            let end: u64 = 0
+            for i in 0..bytes.len() { if bytes[i] == '\n' { end = i + 1 } }
+            if end > 0 {
+                render(std.text.from_utf8_lossy(bytes[..end]))
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(bytes[end..])
+                pending = move rest
+            }
+        }
+    }
+    if logs {
+        while child.read_stderr_some(mut pending)? > 0 {}
+        if !pending.is_empty() { render(std.text.from_utf8_lossy(pending.view_of())) }
+    }
+}
+
+priv struct Options { capture: bool = false, cwd: str = "", logs: bool = false, allow_failure: bool = false }
+
+priv fn execute(ui: Session, argv: Vec<str>, opts: Options = Options {}) -> std.sys.Output needs { std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let Options { capture, cwd, logs, allow_failure } = opts
+    if ui.dry {
+        out("$$ ${preview(argv, cwd)}\n")?
+        return std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+    let cmd = std.sys.command(argv[0])
+    cmd.args = argv.slice(1, argv.len())
+    cmd.cwd = cwd.clone()
+    let child = std.sys.spawn_io(cmd, .{
+        stdin: .Inherit, stdout: if capture { .Capture } else { .Inherit },
+        stderr: if logs { .Capture } else { .Inherit }, own_group: false, reset_sigpipe: true,
+    })?
+    if (try monitor(mut child, ui, logs, argv.len() > 1 && argv[0] == "sudo" && argv[1] != "-v")) is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let result = child.close()?
+    if logs { render(result.stderr) }
+    if result.status is .Signal(n) { fail Failure { message: "${argv[0]} killed by signal $n", code: 128 + n } }
+    if !allow_failure && result.status != .Code(0) { fail Failure { message: "${argv[0]} failed" } }
+    move result
+}
+
+priv fn sudo_auth(ui: Session) needs { std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if ui.dry { return }
+    let cmd = std.sys.command("sudo")
+    cmd.args = ["-n", "true"]
+    if std.sys.Process.run_status(cmd)?.status != .Code(0) {
+        status(ui, "blocked:kind=auth", "Waiting for sudo")?
+        let _ = execute(ui, ["sudo", "-v"])?
+        status(ui, "working", "Continuing")?
+    }
+}
